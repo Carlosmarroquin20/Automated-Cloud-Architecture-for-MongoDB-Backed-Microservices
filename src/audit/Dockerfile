@@ -7,7 +7,7 @@
 # interpreter minor version matches the distroless runtime (Python 3.11) so the
 # prebuilt wheels are binary-compatible.
 # ------------------------------------------------------------------------------
-FROM python:3.11-slim-bookworm@sha256:c425d915a89a6dcd3183b1797ad9bd8878caff5a417f6371c8df93c8ea8b727f AS builder
+FROM python:3.15-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c AS builder
 
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
