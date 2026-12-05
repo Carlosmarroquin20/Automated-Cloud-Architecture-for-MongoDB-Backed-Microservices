@@ -7,6 +7,11 @@
 # zero-cost ceiling, and the backend's encrypt flag requests SSE-S3 explicitly
 # unless a key is configured.
 
+# Server access logging is not enabled: it needs a second bucket with its own
+# retention and protections, and delivers records on a best-effort basis.
+# Audit-grade records of object access come from CloudTrail data events, an
+# account-level control outside this stack.
+#trivy:ignore:AWS-0089
 resource "aws_s3_bucket" "state" {
   bucket = local.state_bucket_name
 
@@ -43,6 +48,9 @@ resource "aws_s3_bucket_versioning" "state" {
   }
 }
 
+# SSE-S3 by decision (see the header and ADR-0005): a customer managed key
+# costs a monthly fee per key, against the zero-cost ceiling.
+#trivy:ignore:AWS-0132
 resource "aws_s3_bucket_server_side_encryption_configuration" "state" {
   bucket = aws_s3_bucket.state.id
 

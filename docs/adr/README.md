@@ -110,6 +110,11 @@ superseded state for 90 days, blocks public access, disables ACLs, and refuses
 requests without TLS 1.2. Objects use SSE-S3 rather than a customer managed KMS
 key, which would cost a monthly fee against the zero-cost ceiling; the backend's
 `encrypt` flag requests SSE-S3 explicitly in any case unless a key is named.
+Server access logging is not enabled: it needs a second bucket with its own
+protections and delivers on a best-effort basis, while audit-grade records of
+object access come from CloudTrail data events, an account-level control. Both
+choices carry an inline Trivy exception with this justification, so the scanner
+keeps reporting any other finding on the bucket.
 
 A separate bootstrap stack (`terraform/bootstrap`) creates the bucket and the CI
 identities (ADR-0035). It keeps a local state, because the bucket that would hold
