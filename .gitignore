@@ -75,6 +75,11 @@ override.tf.json
 .terraformrc
 terraform.rc
 !.terraform.lock.hcl
+# Saved plans, real-account backend settings, and the emulator's throwaway
+# certificates.
+*.tfplan
+terraform/backends/aws.s3.tfbackend
+.aws-emulator/
 
 # ------------------------------------------------------------------------------
 # Python (FastAPI backend)

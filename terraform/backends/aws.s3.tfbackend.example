@@ -1,0 +1,8 @@
+# State backend for a real AWS account. Copy to aws.s3.tfbackend and replace the
+# account identifier with the one the bootstrap stack ran in; its
+# `backend_config` output prints this file with the values filled in.
+bucket       = "mongodb-microservice-tfstate-ACCOUNT_ID-us-east-1"
+key          = "app/terraform.tfstate"
+region       = "us-east-1"
+encrypt      = true
+use_lockfile = true

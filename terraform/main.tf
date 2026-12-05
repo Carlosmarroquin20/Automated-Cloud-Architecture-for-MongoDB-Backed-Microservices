@@ -1,5 +1,17 @@
+data "aws_caller_identity" "current" {}
+
+data "aws_partition" "current" {}
+
 locals {
   name = "${var.project_name}-${var.environment}"
+
+  # The bootstrap stack creates the boundary; its ARN follows from the naming
+  # convention, so no lookup permission is needed to plan.
+  workload_boundary_arn = (
+    var.workload_boundary_enabled
+    ? "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/${var.project_name}-workload-boundary"
+    : null
+  )
 }
 
 # Latest Amazon Linux 2023 image; resolving it dynamically avoids region-specific
@@ -37,14 +49,15 @@ module "network" {
 }
 
 module "security" {
-  source             = "./modules/security"
-  name               = local.name
-  vpc_id             = module.network.vpc_id
-  app_port           = var.app_port
-  app_ingress_cidr   = var.app_ingress_cidr
-  enable_ssh         = var.enable_ssh
-  ssh_ingress_cidr   = var.ssh_ingress_cidr
-  ssm_parameter_arns = [aws_ssm_parameter.mongodb_uri.arn]
+  source                   = "./modules/security"
+  name                     = local.name
+  vpc_id                   = module.network.vpc_id
+  app_port                 = var.app_port
+  app_ingress_cidr         = var.app_ingress_cidr
+  enable_ssh               = var.enable_ssh
+  ssh_ingress_cidr         = var.ssh_ingress_cidr
+  ssm_parameter_arns       = [aws_ssm_parameter.mongodb_uri.arn]
+  permissions_boundary_arn = local.workload_boundary_arn
 }
 
 module "compute" {

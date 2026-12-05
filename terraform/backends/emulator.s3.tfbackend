@@ -1,0 +1,10 @@
+# State backend for the AWS API emulator used in CI (scripts/aws-emulator.sh).
+# The emulator's account is always 123456789012, so the bootstrap stack's bucket
+# name is known in advance. The endpoint and CA bundle come from the
+# environment; path-style addressing is the only emulator-specific setting.
+bucket         = "mongodb-microservice-tfstate-123456789012-us-east-1"
+key            = "app/terraform.tfstate"
+region         = "us-east-1"
+encrypt        = true
+use_lockfile   = true
+use_path_style = true

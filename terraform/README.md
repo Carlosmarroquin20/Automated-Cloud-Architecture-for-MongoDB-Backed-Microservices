@@ -29,20 +29,52 @@ single application host.
 
 ```bash
 cd terraform
-terraform init
 terraform fmt -check -recursive
-terraform validate
 
-# Provide the connection string out-of-band, then review and apply.
+# Validation and offline tests need no credentials and no backend.
+terraform init -backend=false
+terraform validate
+terraform test
+
+# Against a real account, after the bootstrap stack has run there.
+cp backends/aws.s3.tfbackend.example backends/aws.s3.tfbackend   # fill in the account
+terraform init -backend-config=backends/aws.s3.tfbackend
 export TF_VAR_mongodb_uri="mongodb+srv://<user>:<password>@<cluster-host>/..."
 terraform plan
 terraform apply
 ```
 
-Applying requires AWS credentials with permission to manage the listed
-resources. Remove the footprint with `terraform destroy`.
+Terraform 1.11 or later is required (native S3 state locking). Applying requires
+AWS credentials with permission to manage the listed resources; in CI they come
+from the apply role through OIDC (ADR-0035). Remove the footprint with
+`terraform destroy`.
 
 ## State backend
 
-A local backend is used during development. `backend.tf` documents the migration
-to a remote S3 backend with DynamoDB-based locking (ADR-0005).
+State lives in S3 with native locking (ADR-0005): the backend block is partial,
+and a `.tfbackend` file under `backends/` selects the bucket. Two are provided:
+
+| File | Target |
+|------|--------|
+| `backends/emulator.s3.tfbackend` | The AWS API emulator used in CI (ADR-0034) |
+| `backends/aws.s3.tfbackend.example` | A real account; copy and fill in, the copy is git-ignored |
+
+The bucket, the GitHub OIDC provider, the plan and apply roles, and the
+permissions boundary the instance role carries are created by the
+[bootstrap stack](bootstrap/README.md).
+
+## Proving it without an account
+
+`scripts/aws-emulator.sh up` starts Moto over TLS and prints the environment;
+`scripts/verify-remote-state.sh` then applies the bootstrap and application
+stacks, checks the bucket's protections with the AWS CLI, and makes a second
+Terraform process contend for a lock held by a first one. CI runs both in the
+`Terraform remote state (emulated S3)` job; locally:
+
+```bash
+make state-verify                              # Linux shell with Docker
+AWS_EMULATOR_RUNTIME=process make state-verify # pip install "moto[server]" instead
+```
+
+The script works on a copy of the bootstrap stack and a throwaway data
+directory, so it never touches a real local state.

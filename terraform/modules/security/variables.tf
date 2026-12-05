@@ -28,6 +28,12 @@ variable "ssh_ingress_cidr" {
   type        = string
 }
 
+variable "permissions_boundary_arn" {
+  description = "Permissions boundary for the instance role; null for none."
+  type        = string
+  default     = null
+}
+
 variable "ssm_parameter_arns" {
   description = "SSM parameter ARNs the instance is allowed to read."
   type        = list(string)

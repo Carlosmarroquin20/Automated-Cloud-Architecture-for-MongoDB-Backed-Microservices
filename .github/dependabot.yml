@@ -73,7 +73,9 @@ updates:
         versions: [">=23"]
 
   - package-ecosystem: terraform
-    directory: /terraform
+    directories:
+      - /terraform
+      - /terraform/bootstrap
     schedule:
       interval: weekly
     groups:
