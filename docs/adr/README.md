@@ -14,7 +14,7 @@ looks the way it does, not merely *what* it contains.
 | 0002 | Backend framework | Accepted |
 | 0003 | Managed database | Accepted |
 | 0004 | Image strategy | Accepted |
-| 0005 | Terraform backend | Accepted |
+| 0005 | Terraform backend | Accepted (amended) |
 | 0006 | Local knowledge base exclusion | Accepted |
 | 0007 | Line-ending normalization | Accepted |
 | 0008 | MongoDB asynchronous driver | Accepted |
@@ -43,6 +43,8 @@ looks the way it does, not merely *what* it contains.
 | 0031 | Bounded writes during a database outage | Accepted |
 | 0032 | Admission policies enforced by the API server | Accepted |
 | 0033 | Availability measured from outside the service | Accepted |
+| 0034 | AWS API emulator for infrastructure delivery | Accepted |
+| 0035 | CI identity through OIDC federation | Accepted |
 
 ---
 
@@ -96,7 +98,26 @@ collaboration later.
 **Decision.** Use a local backend during development, structured for migration to
 a remote S3 backend with state locking.
 
-**Status.** Accepted.
+**Status.** Accepted (amended 2026-12-05). The application stack now uses the S3
+backend, configured partially so a `.tfbackend` file selects the emulator used in
+CI (ADR-0034) or a real account without editing the configuration. Locking uses
+the backend's native lockfile, a conditional write (`If-None-Match`) of
+`<key>.tflock`, generally available since Terraform 1.11, which became the
+configuration's floor. A DynamoDB lock table, the original plan, was rejected: it
+is one more resource and permission set to manage, and HashiCorp deprecated
+DynamoDB locking once the lockfile shipped. The bucket is versioned, keeps
+superseded state for 90 days, blocks public access, disables ACLs, and refuses
+requests without TLS 1.2. Objects use SSE-S3 rather than a customer managed KMS
+key, which would cost a monthly fee against the zero-cost ceiling; the backend's
+`encrypt` flag requests SSE-S3 explicitly in any case unless a key is named.
+
+A separate bootstrap stack (`terraform/bootstrap`) creates the bucket and the CI
+identities (ADR-0035). It keeps a local state, because the bucket that would hold
+it does not exist until it runs, and it is applied once per account by an
+administrator; that state holds no secret, and every resource in it can be
+recovered with an import block. In CI, the bootstrap and application stacks are
+applied to the emulator on every run, and a second Terraform process is refused
+while a first one holds the lock.
 
 ## ADR-0006 — Local knowledge base exclusion
 
@@ -744,3 +765,98 @@ short and long windows at once. The probes add about four reads a minute to the
 service-side indicators, which also keeps them defined while the service is idle.
 
 **Status.** Accepted (2026-10-30).
+
+## ADR-0034 — AWS API emulator for infrastructure delivery
+
+**Context.** The Terraform had only ever been validated: `fmt`, `validate`, and a
+configuration scan. Planning, applying, locking, and drift detection need an AWS
+API to talk to, and the project may not open a cloud account, register with a
+hosted service, or hold a payment method (cost ceiling zero, no accounts).
+
+**Decision.** Run Moto in server mode as the AWS API on the CI runner, from its
+official image pinned by digest, unprivileged, read-only, and with every
+capability dropped. It serves HTTPS with a certificate from a CA generated for
+the run and trusted only through `AWS_CA_BUNDLE`, so provider downloads keep the
+system roots. Terraform reaches it through `AWS_ENDPOINT_URL`: the stacks carry
+no endpoint, and a real account differs only in the backend file, the
+credentials, and the endpoint. The bootstrap stack has one switch,
+`aws_emulator`, off by default, for the settings that cannot come from the
+environment (path-style S3 addressing, and no account lookup at configure time,
+because the provider would otherwise read bucket tags through S3 Control at a
+host name that only resolves in AWS).
+
+LocalStack was the first candidate and was rejected: since its 2026.03 release
+the image does not start without an auth token, which requires an account, and
+pinning an older image would freeze it without security fixes. A real AWS free
+tier account was out of scope by constraint. Hand-written mocks were rejected
+because they would test the mocks, not the provider: with an emulator, every
+request is the one the official AWS provider makes.
+
+**Consequences.** A spike on the current stack applied every resource it defines
+and re-planned with no changes. What the emulator cannot show is covered
+elsewhere or stated:
+
+- It enforces IAM only by action: the Resource and Condition elements of
+  identity policies are ignored, and any web identity token is accepted without
+  checking the trust policy's subject and audience. Offline `terraform test`
+  runs check those documents instead.
+- It ignores the Condition element of bucket policies, so a conditional deny
+  becomes a blanket deny; the TLS-only bucket policy is therefore not applied to
+  the emulator and is verified offline.
+- It drops tags sent inside `CreateBucket`, which the provider has done since
+  AWS added tag-on-create. The verification reconciles exactly that difference
+  and fails on any other.
+- An instance is recorded but never boots, so user data never runs; running the
+  workload is proven on a real Kubernetes cluster instead.
+
+The emulator image is not tracked by Dependabot, because the reference lives in
+a script rather than a Dockerfile; it is bumped by hand.
+
+**Status.** Accepted (2026-12-05).
+
+## ADR-0035 — CI identity through OIDC federation
+
+**Context.** A pipeline that plans and applies infrastructure needs cloud
+credentials. Long-lived access keys stored as repository secrets can leak, never
+expire on their own, and identify no particular workflow. The role that applies
+changes also needs enough IAM power to create the instance role, which is a
+privilege escalation path if left open.
+
+**Decision.** The bootstrap stack trusts GitHub's OIDC issuer and creates two
+roles under the `/ci/` path. The plan role is trusted by pull requests and by
+`main` (for drift detection); it reads infrastructure and the state and may write
+nothing but `.tflock` objects. The apply role is trusted only by jobs bound to the
+`production` GitHub environment. Both trust policies match the audience and the
+subject exactly; a `StringLike` subject would admit any branch, tag, or fork
+workflow.
+
+The permissions were derived from the provider's own debug log (`rpc.method`)
+while planning, applying, re-planning, and destroying the application stack
+against the emulator, then completed with actions AWS authorizes without a
+separate API call (tag-on-create, `iam:PassRole`) and with the update paths a
+later change or a drift remediation takes. No action is a wildcard. IAM and SSM
+access is scoped by name prefix and S3 by key; EC2 actions are bound to the
+stack's region instead, since most accept no resource ARN known before the
+resource exists. Tag-based conditions for EC2 were deferred because no offline
+tool evaluates them and a wrong one fails only in a real account.
+
+The apply role may create and change roles only if they carry a permissions
+boundary the bootstrap stack defines (Session Manager connectivity and the
+stack's own parameters), may attach only the Session Manager managed policy, and
+may pass roles only to EC2. Without the boundary it could create a role with any
+inline policy and pass it to an instance. The `/ci/` path keeps both CI roles out
+of the namespace the apply role manages. Explicit denies keep the state bucket's
+protections and history out of reach even if a broader policy is attached later.
+
+**Consequences.** No credential is stored anywhere. Offline tests assert the
+exact subjects, the absence of wildcard actions, that the plan role writes only
+lock objects, and that every escalation path requires the boundary; thirteen
+deliberate weakenings of the policies were each caught by them. The plan role
+reads the database connection string, because refreshing the SecureString
+parameter returns it; the same value is in the state the role must read, so PR
+plans in a real account must never run for forks. The roles are applied to the
+emulator on every CI run but have not been assumed in a real account: a first real
+run would confirm the authorization-only actions, which the emulator does not
+require.
+
+**Status.** Accepted (2026-12-05).
