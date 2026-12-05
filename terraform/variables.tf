@@ -106,6 +106,12 @@ variable "mongodb_uri" {
   default     = "mongodb://localhost:27017"
 }
 
+variable "workload_boundary_enabled" {
+  description = "Attach the bootstrap stack's permissions boundary to the instance role. The CI apply role may only create bounded roles."
+  type        = bool
+  default     = true
+}
+
 variable "mongodb_db_name" {
   description = "Target database name."
   type        = string

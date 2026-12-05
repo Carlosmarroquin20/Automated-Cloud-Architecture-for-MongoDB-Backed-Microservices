@@ -51,9 +51,13 @@ data "aws_iam_policy_document" "assume" {
   }
 }
 
+# The boundary caps the role's effective permissions regardless of the policies
+# attached to it, which is what lets a CI role create it without being able to
+# escalate through it.
 resource "aws_iam_role" "instance" {
-  name               = "${var.name}-instance"
-  assume_role_policy = data.aws_iam_policy_document.assume.json
+  name                 = "${var.name}-instance"
+  assume_role_policy   = data.aws_iam_policy_document.assume.json
+  permissions_boundary = var.permissions_boundary_arn
 }
 
 # Managed policy that enables SSM Session Manager and agent connectivity.
