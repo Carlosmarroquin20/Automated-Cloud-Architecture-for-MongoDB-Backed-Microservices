@@ -2,7 +2,7 @@
 # the pipeline enforce the same checks. Requires GNU make.
 
 .DEFAULT_GOAL := help
-.PHONY: help install lint typecheck test contract openapi check up down observability-up validate
+.PHONY: help install lint typecheck test contract openapi check up down observability-up validate state-verify
 
 BACKEND := src/backend
 AUDIT := src/audit
@@ -49,10 +49,17 @@ down: ## Stop the stack and remove volumes
 observability-up: ## Start the stack with Prometheus and Grafana
 	docker compose --profile observability up --build
 
-validate: ## Validate Terraform and Kubernetes manifests
+validate: ## Validate and test Terraform (>= 1.11), validate Kubernetes manifests
 	terraform -chdir=terraform fmt -check -recursive
 	terraform -chdir=terraform init -backend=false -input=false >/dev/null
 	terraform -chdir=terraform validate -no-color
+	terraform -chdir=terraform test -no-color
+	terraform -chdir=terraform/bootstrap init -backend=false -input=false >/dev/null
+	terraform -chdir=terraform/bootstrap validate -no-color
+	terraform -chdir=terraform/bootstrap test -no-color
 	kubectl kustomize k8s/base >/dev/null
 	kubectl kustomize k8s/overlays/dev >/dev/null
 	kubectl kustomize k8s/monitoring >/dev/null
+
+state-verify: ## Prove the S3 state backend and locking against the AWS emulator (Linux shell, Docker or AWS_EMULATOR_RUNTIME=process)
+	eval "$$(scripts/aws-emulator.sh up)" && scripts/verify-remote-state.sh; status=$$?; scripts/aws-emulator.sh down; exit $$status
