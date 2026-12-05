@@ -67,13 +67,19 @@ extend-immutable-calls = [
 ]
 
 [tool.mypy]
-python_version = "3.10"
+# No python_version: each CI matrix leg checks against its own interpreter and
+# the dependency releases it resolves. Pinning 3.10 checked libraries that
+# require 3.11+ (pymongo >= 4.20) against 3.10 stubs, which turned their typing
+# imports into Any; the 3.10 leg still rejects 3.11-only constructs (ADR-0009).
 strict = true
 plugins = ["pydantic.mypy"]
 warn_unused_ignores = true
+# The instrumentors' constructors are untyped even in releases that ship
+# py.typed; only calls into those packages are exempt from the strict check.
+untyped_calls_exclude = ["opentelemetry.instrumentation"]
 
 [[tool.mypy.overrides]]
-# The OpenTelemetry instrumentation packages do not ship complete type
+# Earlier instrumentation releases within the supported range ship no type
 # information; their imports are treated as untyped rather than failing strict.
 module = ["opentelemetry.instrumentation.*"]
 ignore_missing_imports = true
