@@ -27,6 +27,13 @@ resource "aws_security_group" "app" {
     }
   }
 
+  # Unrestricted egress is a consequence of the zero-cost topology: MongoDB
+  # Atlas, GitHub, the container registries, and the SSM endpoints publish no
+  # stable address ranges, and filtering by destination needs a NAT gateway with
+  # a firewall or interface VPC endpoints, all billed hourly. Narrowing the
+  # ports to 443 and 27017 is the remaining step; it changes what the instance
+  # can reach at boot, so it waits for a run that boots one.
+  #trivy:ignore:AWS-0104
   egress {
     description = "Outbound for TLS to MongoDB Atlas and image and package pulls"
     from_port   = 0

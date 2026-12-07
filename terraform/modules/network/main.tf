@@ -24,6 +24,10 @@ resource "aws_internet_gateway" "this" {
   }
 }
 
+# Instances here need a public address: without a NAT gateway it is their only
+# route to the internet, and the application is served from it. Inbound
+# exposure is governed by the security group (application port only, no SSH).
+#trivy:ignore:AWS-0164
 resource "aws_subnet" "public" {
   vpc_id                  = aws_vpc.this.id
   cidr_block              = var.subnet_cidr

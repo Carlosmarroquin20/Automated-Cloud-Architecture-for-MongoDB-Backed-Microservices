@@ -78,3 +78,25 @@ AWS_EMULATOR_RUNTIME=process make state-verify # pip install "moto[server]" inst
 
 The script works on a copy of the bootstrap stack and a throwaway data
 directory, so it never touches a real local state.
+
+## Checks and plans on pull requests
+
+The `Infrastructure` workflow runs on every change to this directory or to the
+scripts it uses (ADR-0036):
+
+| Job | What it does |
+|-----|--------------|
+| Terraform static checks | `fmt`, `validate` and the offline tests for both stacks, TFLint (`.tflint.hcl`: every core rule plus the AWS ruleset), and Trivy as a blocking gate on HIGH and CRITICAL findings |
+| Terraform remote state (emulated S3) | The remote state and locking proof above |
+| Terraform plan | Applies the pull request's base commit to the emulator, then plans the merge commit on top of it, so the plan shows only what merging would change |
+| Plan comment | One comment on the pull request, edited on every run: check results, changes per stack with destroys and replacements first, and the full plan |
+
+Accepted Trivy findings carry an inline `#trivy:ignore:<rule>` comment next to
+the resource with the reason; every other HIGH or CRITICAL finding fails the
+check. Locally:
+
+```bash
+make infra-lint                         # tflint and trivy on PATH
+make infra-plan                         # plan against origin/main on the emulator
+make infra-plan PLAN_BASE=<commit>      # against another base
+```
