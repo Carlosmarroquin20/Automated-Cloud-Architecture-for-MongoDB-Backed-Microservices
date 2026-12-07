@@ -2,7 +2,7 @@
 # the pipeline enforce the same checks. Requires GNU make.
 
 .DEFAULT_GOAL := help
-.PHONY: help install lint typecheck test contract openapi check up down observability-up validate state-verify infra-lint
+.PHONY: help install lint typecheck test contract openapi check up down observability-up validate state-verify infra-lint infra-plan
 
 BACKEND := src/backend
 AUDIT := src/audit
@@ -67,3 +67,7 @@ state-verify: ## Prove the S3 state backend and locking against the AWS emulator
 infra-lint: ## Lint the Terraform code (tflint) and gate it on HIGH/CRITICAL misconfigurations (trivy)
 	cd terraform && tflint --init --config="$(CURDIR)/terraform/.tflint.hcl" && tflint --recursive --config="$(CURDIR)/terraform/.tflint.hcl"
 	trivy config --severity CRITICAL,HIGH --exit-code 1 terraform
+
+PLAN_BASE ?= origin/main
+infra-plan: ## Plan both stacks against PLAN_BASE (default origin/main) on the AWS emulator and print the summary
+	eval "$$(scripts/aws-emulator.sh up)" && scripts/terraform-plan.sh .terraform-plan $(PLAN_BASE) && scripts/terraform-plan-summary.sh .terraform-plan; status=$$?; scripts/aws-emulator.sh down; exit $$status

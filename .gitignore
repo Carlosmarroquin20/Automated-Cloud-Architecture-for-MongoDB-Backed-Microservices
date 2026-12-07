@@ -80,6 +80,7 @@ terraform.rc
 *.tfplan
 terraform/backends/aws.s3.tfbackend
 .aws-emulator/
+.terraform-plan/
 
 # ------------------------------------------------------------------------------
 # Python (FastAPI backend)
