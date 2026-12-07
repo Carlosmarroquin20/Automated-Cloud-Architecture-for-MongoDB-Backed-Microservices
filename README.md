@@ -312,7 +312,8 @@ ephemeral cluster.
 | Stage | Tooling |
 |-------|---------|
 | Lint · type-check · test | ruff, mypy `--strict`, pytest for both services (Python 3.10–3.12 matrix); ESLint, tsc, Vitest |
-| IaC validation | `terraform fmt`/`validate`; Kustomize render validated with kubeconform; promtool; admission policies unit-tested and evaluated against every workload |
+| Infrastructure (Terraform changes) | `fmt`, `validate`, offline `terraform test`, TFLint, Trivy as a blocking gate; remote state and locking proven against an AWS API emulator; a plan against the base commit posted on the pull request |
+| Manifest validation | Kustomize render validated with kubeconform; promtool; admission policies unit-tested and evaluated against every workload |
 | Static analysis | CodeQL (Python, TypeScript); Hadolint (Dockerfiles) |
 | Supply chain | gitleaks secret scan, dependency review, Dependabot |
 | Image security | Trivy configuration and image scans (results as SARIF) |

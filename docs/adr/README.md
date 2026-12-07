@@ -45,6 +45,7 @@ looks the way it does, not merely *what* it contains.
 | 0033 | Availability measured from outside the service | Accepted |
 | 0034 | AWS API emulator for infrastructure delivery | Accepted |
 | 0035 | CI identity through OIDC federation | Accepted |
+| 0036 | Pull request plans against the base commit | Accepted |
 
 ---
 
@@ -865,3 +866,72 @@ run would confirm the authorization-only actions, which the emulator does not
 require.
 
 **Status.** Accepted (2026-12-05).
+
+## ADR-0036 — Pull request plans against the base commit
+
+**Context.** A pull request that changes infrastructure was reviewed from its
+diff alone: nobody saw what Terraform would do. A plan needs an account to plan
+against, and the emulator (ADR-0034) starts empty on every run, so a plain plan
+lists every resource as a create and hides the change under review. The checks
+also stopped at `fmt` and `validate`: nothing linted provider-specific values,
+and the configuration scan reported findings without ever blocking a merge.
+
+**Decision.** A dedicated `Infrastructure` workflow, triggered only by changes
+to the Terraform code and its scripts, owns every Terraform job. On a pull
+request it:
+
+- runs `fmt`, `validate` with the offline tests, TFLint (every core rule plus
+  the AWS ruleset, pinned and signature-verified), and a blocking Trivy gate on
+  HIGH and CRITICAL findings; each check runs even if an earlier one fails, so
+  one run reports every problem;
+- checks out the merge commit GitHub prepares, applies its first parent (the
+  base branch) to the emulator, and plans the merge commit on top of that state,
+  for the bootstrap stack and the application stack on the S3 backend. A stack
+  the base does not have, or an application stack that did not yet use the S3
+  backend, is planned from empty, and the comment says which;
+- posts one comment per pull request, edited on every run: the check results,
+  counts per stack, every changed address with destroys and replacements first
+  and in bold, and the full plan text, truncated well below the comment limit
+  with the complete plans kept as a run artifact.
+
+The plan runs in parallel with the static checks, so a lint failure still
+yields a plan to review. Rendering lives in two scripts that run the same way
+locally (`make infra-plan`).
+
+Alternatives rejected:
+
+- Planning against an empty account: every pull request would show the whole
+  stack as new.
+- Carrying emulator state between runs as an artifact of the last `main` run:
+  it is lost when the artifact expires, races between concurrent pull requests,
+  and drifts from the code it came from. Rebuilding from the base commit is
+  deterministic.
+- Hosted plan services (Terraform Cloud, Spacelift, Atlantis): accounts or a
+  server to run, against the constraint. A dedicated comment tool (tfcmt) adds a
+  binary to verify and pin for what a short script does.
+- Checkov instead of Trivy: Trivy already scans the repository and feeds code
+  scanning; a second scanner adds a Python toolchain and a second exception
+  syntax for the same rules.
+- `pull_request_target` to comment on pull requests from forks: it runs the pull
+  request's code with a write token. Forks get the plan in the job summary
+  instead; a two-stage `workflow_run` design would comment on them too and is
+  not justified until outside contributions exist. In a real account the same
+  holds for credentials: GitHub issues no OIDC token to fork pull requests,
+  which is what ADR-0035 requires.
+
+**Consequences.** Making Trivy blocking surfaced two existing findings, both
+consequences of the zero-cost network topology: unrestricted egress (no NAT
+gateway or VPC endpoints to filter by destination) and a public subnet (the
+instance's only route out). They carry inline exceptions with that
+justification, like the two on the state bucket (ADR-0005); narrowing egress to
+ports 443 and 27017 waits for a run that boots an instance, since it changes
+what the instance reaches at boot. MEDIUM findings (VPC flow logs) are still
+reported to code scanning without blocking. TFLint found that the three modules
+declared no Terraform or provider version; each now states a minimum and leaves
+exact pins to the root. The plan is only as faithful as the emulator: values
+AWS would reject and IAM conditions do not fail here (ADR-0034), and the
+comment names the emulator. A plan costs one extra apply of the base, a few
+minutes of runner time. TFLint and its AWS ruleset are pinned in the workflow
+and `.tflint.hcl`, outside Dependabot's reach, and are bumped by hand.
+
+**Status.** Accepted (2026-12-07).

@@ -69,11 +69,9 @@ npm run build
 Infrastructure and manifests, when touched:
 
 ```bash
-terraform -chdir=terraform fmt -check -recursive
-terraform -chdir=terraform validate
-kubectl kustomize k8s/base
-kubectl kustomize k8s/overlays/dev
-kubectl kustomize k8s/monitoring
+make validate      # terraform fmt, validate and tests for both stacks, kustomize renders
+make infra-lint    # tflint and trivy
+make infra-plan    # plan against origin/main on the AWS emulator
 ```
 
 The test suites are hermetic and require no database or cloud credentials.
