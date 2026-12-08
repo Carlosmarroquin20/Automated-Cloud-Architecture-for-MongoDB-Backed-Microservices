@@ -4,7 +4,8 @@
 # an AWS API emulator, and, on a pull request, planned against the
 # infrastructure of its base commit, with the result posted on the pull
 # request. A merge to main is applied as the CI apply role with the emulator
-# enforcing IAM (ADR-0037). No cloud account or credential is involved
+# enforcing IAM (ADR-0037), and the platform is deployed by Terraform to a kind
+# cluster on the runner (ADR-0038). No cloud account or credential is involved
 # (ADR-0034).
 name: Infrastructure
 
@@ -19,6 +20,9 @@ on:
       - scripts/terraform-plan-summary.sh
       - scripts/terraform-apply.sh
       - scripts/github-oidc-token.sh
+      - scripts/platform-deploy.sh
+      - scripts/smoke-test.sh
+      - k8s/**
       - .github/workflows/infrastructure.yml
   push:
     branches: [main]
@@ -30,6 +34,9 @@ on:
       - scripts/terraform-plan-summary.sh
       - scripts/terraform-apply.sh
       - scripts/github-oidc-token.sh
+      - scripts/platform-deploy.sh
+      - scripts/smoke-test.sh
+      - k8s/**
       - .github/workflows/infrastructure.yml
   workflow_dispatch:
 
@@ -81,15 +88,15 @@ jobs:
       # credentials. The offline tests plan with static credentials and
       # overridden data sources: they check the IAM trust and permission
       # documents, which the emulator cannot evaluate.
-      - name: Validate and test both stacks
+      - name: Validate and test every stack
         id: validate
         continue-on-error: true
         run: |
-          for stack in terraform terraform/bootstrap; do
+          for stack in terraform terraform/bootstrap terraform/kind/cluster terraform/kind/platform; do
             echo "::group::${stack}"
             terraform -chdir="${stack}" init -backend=false -input=false -no-color
             terraform -chdir="${stack}" validate -no-color
-            terraform -chdir="${stack}" test -no-color
+            if [ -d "${stack}/tests" ]; then terraform -chdir="${stack}" test -no-color; fi
             echo "::endgroup::"
           done
 
@@ -396,3 +403,74 @@ jobs:
       - name: Emulator logs
         if: failure()
         run: docker logs aws-emulator 2>&1 | tail -n 200
+
+  # ---------------------------------------------------------------------------
+  # Platform on kind (ADR-0038). Terraform creates the cluster in one root and
+  # deploys metrics-server, the admission policies, and the dev overlay in a
+  # second; both must re-plan cleanly, the autoscaler must read CPU, and the
+  # smoke test must pass before both roots are destroyed. The images are
+  # rebuilt from the layer cache the CI workflow populates.
+  # ---------------------------------------------------------------------------
+  platform:
+    name: Platform on kind (Terraform)
+    needs: static
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build backend image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: src/backend
+          file: src/backend/Dockerfile
+          load: true
+          push: false
+          tags: mongodb-microservice-backend:latest
+          cache-from: type=gha,scope=backend
+
+      - name: Build frontend image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: src/frontend
+          file: src/frontend/Dockerfile
+          load: true
+          push: false
+          tags: mongodb-microservice-frontend:latest
+          cache-from: type=gha,scope=frontend
+
+      - name: Build audit image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: src/audit
+          file: src/audit/Dockerfile
+          load: true
+          push: false
+          tags: mongodb-microservice-audit:latest
+          cache-from: type=gha,scope=audit
+
+      - name: Deploy, verify, and tear down
+        env:
+          PLATFORM_DIR: ${{ runner.temp }}/platform
+        run: scripts/platform-deploy.sh
+
+      - name: Diagnostics
+        if: failure()
+        env:
+          KUBECONFIG: ${{ runner.temp }}/platform/kubeconfig
+        run: |
+          [ -f "${KUBECONFIG}" ] || { echo "no cluster was created"; exit 0; }
+          kubectl get pods -A -o wide || true
+          kubectl -n microservice get events --sort-by=.lastTimestamp || true
+          kubectl -n microservice describe pods || true
