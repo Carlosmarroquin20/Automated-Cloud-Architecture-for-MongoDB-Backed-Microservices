@@ -139,8 +139,9 @@ if [ -n "${TOKEN_FILE}" ]; then
   # A trust statement admits the token when it allows web identity federation
   # from the provider and every StringEquals value it pins on the issuer's
   # claims contains the token's value. Audience and subject must both be
-  # pinned. Any other condition operator is refused rather than approximated,
-  # so a future StringLike cannot pass unexamined.
+  # pinned. Any other condition operator, or a key on anything but the issuer's
+  # claims, is refused rather than approximated, so a future StringLike or
+  # request-context condition cannot pass unexamined.
   for pair in ${OIDC_EXPECT}; do
     role="${pair%%=*}"
     expected="${pair#*=}"
@@ -159,8 +160,12 @@ if [ -n "${TOKEN_FILE}" ]; then
               then error("unsupported condition operator: \($condition | keys - ["StringEquals"])")
               else . end
             | ($condition.StringEquals // {}) as $pinned
+            | ($pinned | keys | map(select(startswith("\($host):") | not))) as $foreign
+            | if $foreign != []
+              then error("unsupported condition key: \($foreign)")
+              else . end
             | ($pinned | has("\($host):aud") and has("\($host):sub"))
-              and all($pinned | to_entries[] | select(.key | startswith("\($host):"));
+              and all($pinned | to_entries[];
                 ($claims[.key | ltrimstr("\($host):")] // null) as $value
                 | $value != null and ((.value | as_list) | index($value)) != null)
           ] | if any then "admit" else "refuse" end')"
