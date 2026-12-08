@@ -90,6 +90,17 @@ scripts it uses (ADR-0036):
 | Terraform remote state (emulated S3) | The remote state and locking proof above |
 | Terraform plan | Applies the pull request's base commit to the emulator, then plans the merge commit on top of it, so the plan shows only what merging would change |
 | Plan comment | One comment on the pull request, edited on every run: check results, changes per stack with destroys and replacements first, and the full plan |
+| Terraform apply rehearsal (emulated AWS) | The apply below against the pull request's base commit, with the pull request's own OIDC token, which the plan role must admit and the apply role refuse |
+| Platform on kind (Terraform) | Creates a kind cluster and deploys the platform with the [kind roots](kind/README.md), smoke tests it, and destroys it (ADR-0038) |
+
+On a push to `main`, the `Terraform apply (apply role, emulated AWS)` job runs in
+the `production` environment, one at a time (ADR-0037). `scripts/terraform-apply.sh`
+applies the bootstrap stack, checks the job's real OIDC token against both trust
+policies, switches the emulator to enforce IAM, requires calls outside each
+role's permissions to be refused, then applies the previous `main` and the
+merged commit as the apply role, requires a re-plan with no changes, reads the
+security properties back with the AWS CLI, and destroys the stack as the same
+role.
 
 Accepted Trivy findings carry an inline `#trivy:ignore:<rule>` comment next to
 the resource with the reason; every other HIGH or CRITICAL finding fails the
@@ -99,4 +110,12 @@ check. Locally:
 make infra-lint                         # tflint and trivy on PATH
 make infra-plan                         # plan against origin/main on the emulator
 make infra-plan PLAN_BASE=<commit>      # against another base
+make infra-apply                        # apply origin/main, then HEAD, as the apply role
+make platform                           # build the images, deploy on kind, smoke test, destroy
+make infra-local                        # every job above, in the order CI runs them
 ```
+
+These targets run the same scripts as the workflow and need a Linux shell with
+Docker, Terraform 1.11 or later, the AWS CLI, `jq`, `kubectl`, TFLint, and
+Trivy. Without a token, `infra-apply` skips the trust check, which only a
+GitHub-issued token can exercise.

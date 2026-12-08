@@ -69,9 +69,12 @@ npm run build
 Infrastructure and manifests, when touched:
 
 ```bash
-make validate      # terraform fmt, validate and tests for both stacks, kustomize renders
+make validate      # terraform fmt, validate and tests for every root, kustomize renders
 make infra-lint    # tflint and trivy
 make infra-plan    # plan against origin/main on the AWS emulator
+make infra-apply   # apply as the CI apply role on the emulator, with IAM enforced
+make platform      # deploy the platform on kind with Terraform, smoke test, destroy
+make infra-local   # every Infrastructure workflow job, in CI order
 ```
 
 The test suites are hermetic and require no database or cloud credentials.

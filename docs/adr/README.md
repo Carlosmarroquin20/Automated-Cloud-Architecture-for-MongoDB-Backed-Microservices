@@ -43,9 +43,11 @@ looks the way it does, not merely *what* it contains.
 | 0031 | Bounded writes during a database outage | Accepted |
 | 0032 | Admission policies enforced by the API server | Accepted |
 | 0033 | Availability measured from outside the service | Accepted |
-| 0034 | AWS API emulator for infrastructure delivery | Accepted |
-| 0035 | CI identity through OIDC federation | Accepted |
+| 0034 | AWS API emulator for infrastructure delivery | Accepted (amended) |
+| 0035 | CI identity through OIDC federation | Accepted (amended) |
 | 0036 | Pull request plans against the base commit | Accepted |
+| 0037 | Apply on merge as the CI apply role | Accepted |
+| 0038 | Kubernetes platform managed by Terraform on kind | Accepted |
 
 ---
 
@@ -818,7 +820,18 @@ elsewhere or stated:
 The emulator image is not tracked by Dependabot, because the reference lives in
 a script rather than a Dockerfile; it is bumped by hand.
 
-**Status.** Accepted (2026-12-05).
+**Status.** Accepted (amended 2026-12-08). The first consequence above is wrong
+about Resource. With IAM enforcement switched on (ADR-0037), the emulator
+evaluates a statement's Resource against the ARN its handler supplies, which
+S3 buckets and objects and IAM calls on an existing role carry; every other
+call is evaluated against `*`, so an Allow scoped to a named resource does not
+match and the call is denied where AWS would allow it. It also authorizes some
+S3 calls under the API operation's name (`s3:ListObjectsV2`, `s3:HeadBucket`,
+`s3:HeadObject`) instead of the IAM action AWS checks (`s3:ListBucket`,
+`s3:GetObject`). Conditions are still not evaluated, trust policies are still
+not checked when a token is exchanged, and `sts:GetCallerIdentity` is always
+allowed. ADR-0037 describes how the CI roles' policies are projected onto these
+semantics without weakening the policies themselves.
 
 ## ADR-0035 — CI identity through OIDC federation
 
@@ -865,7 +878,20 @@ emulator on every CI run but have not been assumed in a real account: a first re
 run would confirm the authorization-only actions, which the emulator does not
 require.
 
-**Status.** Accepted (2026-12-05).
+**Status.** Accepted (amended 2026-12-08). The first OIDC token GitHub issued to
+this repository's workflows (ADR-0037) carried the subject
+`repo:Carlosmarroquin20@60626200/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices@1327175297:pull_request`.
+GitHub adds the owner and repository IDs to the subject of repositories created,
+renamed, or transferred after 2026-07-15, and this one was created after that
+date, so the name-only subjects the trust policies matched would have refused
+every token in a real account; the tests asserted the subjects as written and
+could not show it. The bootstrap stack now builds the subjects from
+`github_owner_id` and `github_repository_id`, which default to this
+repository's IDs. A repository deleted and re-created under the same name gets
+new IDs and is no longer trusted. Leaving both variables empty restores
+name-only subjects for older repositories, and setting only one is rejected.
+Every CI run now checks a real token's issuer, audience, subject, and expiry
+against the trust policies.
 
 ## ADR-0036 — Pull request plans against the base commit
 
@@ -935,3 +961,149 @@ minutes of runner time. TFLint and its AWS ruleset are pinned in the workflow
 and `.tflint.hcl`, outside Dependabot's reach, and are bumped by hand.
 
 **Status.** Accepted (2026-12-07).
+
+## ADR-0037 — Apply on merge as the CI apply role
+
+**Context.** Pull requests showed a plan (ADR-0036), but nothing applied a merged
+change, and the apply role (ADR-0035) had never been assumed: every apply so far
+ran with the emulator's administrator credentials, and the emulator did not
+enforce IAM. A permission missing from the role, or one it should not have,
+would surface only in a real account. Its trust policy had been checked only
+against subjects written into the tests, never against a token GitHub issued.
+
+**Decision.** A push to `main` that touches the infrastructure runs an `apply`
+job after the static checks and the state verification pass. The job is bound to
+the `production` environment, which is the subject the apply role trusts, and
+is serialized with a concurrency group that never cancels a run in progress, so
+two merges never apply at once and an apply is never interrupted half way.
+`scripts/terraform-apply.sh` then:
+
+- applies the bootstrap stack as an administrator, as it is applied in a real
+  account (ADR-0005);
+- checks the job's real GitHub OIDC token against both trust policies read back
+  from the emulator: issuer, expiry, and an exact match on audience and subject,
+  the operators those policies use. The emulator issues credentials for any
+  token (ADR-0034), so this check is where the trust is enforced; the apply job
+  expects the apply role to admit its token and the plan role to refuse it;
+- exchanges the token for credentials of both roles and switches the emulator to
+  enforce IAM, after which the administrator credentials are refused;
+- tries, as each role, calls it must not be able to make (create an IAM user,
+  remove the workload boundary, suspend state versioning, delete the state
+  bucket, write state outside its prefix, peer the VPC; as the plan role, create
+  a VPC or overwrite the state) and requires every one to be refused, then
+  requires the plan role to write and remove a lock object;
+- as the apply role, applies the previous `main` on the S3 backend and the
+  merged commit on top, so the update paths of the merge are exercised, requires
+  a re-plan with no changes, reads back the security properties with the AWS CLI
+  (IMDSv2 required, encrypted volumes, only the application port open, the
+  instance role bound by the workload boundary, the connection string stored as
+  a SecureString), and destroys the stack, which needs the permissions a removal
+  from the code needs.
+
+Every pull request runs the same script as a rehearsal against its base commit,
+with its own token, expecting the opposite trust decisions: the plan role
+admits a pull request token and the apply role refuses it. A broken permission
+therefore fails the pull request, not the merge. Fork pull requests receive no
+token and run the rehearsal with a placeholder.
+
+The emulator's IAM evaluation differs from AWS (ADR-0034, amended): it matches
+Resource only where its handler supplies an ARN and evaluates every other call
+against `*`, and it names some S3 permissions after the API operation. The
+script replaces each role's policy with a projection before enforcing: every
+action and every Deny is kept, S3 statements keep their resources and gain the
+operation names, and the Resource of the other Allow statements widens to `*`.
+The emulator thus proves the action set and the S3 key scoping; the remaining
+resource scoping and the conditions stay proven by `terraform test`
+(ADR-0035). Removing a single action the stack needs (one at create, one at
+update, one at destroy) was each caught by the run.
+
+Alternatives rejected:
+
+- Applying with the emulator's administrator credentials: it proves the code,
+  not the role, which is what a real account would run as.
+- Enforcing IAM against the policies as written: every resource-scoped Allow
+  outside S3 would be denied by the emulator and not by AWS, so the projection
+  would be replaced by a role with wildcard resources, weakening the real
+  policy to satisfy the emulator.
+- Using the emulator's acceptance of any token as the trust test: it accepts a
+  fork's token as readily as a merge's.
+- Applying only on merge, without the rehearsal: a missing permission would be
+  found after the merge, with `main` already broken.
+- Manual approval on the environment: a solo maintainer would approve the merge
+  they just made, and the emulator holds nothing to protect; the environment is
+  there for its subject.
+
+**Consequences.** The first real token exposed a defect the offline tests could
+not: the trust policies matched name-only subjects, and GitHub issues subjects
+with owner and repository IDs for this repository, so every assume-role would
+have failed in a real account (ADR-0035, amended). The `production` environment
+is the boundary of the apply role: a workflow on any branch that names it
+receives the apply subject unless the environment admits deployments from
+`main` only. That is a repository setting, not code in this repository, and it
+must be set before the roles are used in a real account. The environment needs
+no secret. An apply costs about three minutes of runner time.
+
+**Status.** Accepted (2026-12-08).
+
+## ADR-0038 — Kubernetes platform managed by Terraform on kind
+
+**Context.** The cluster deployments verified in CI (ADR-0015) are driven by
+`kubectl`: the cluster is created by an action, the manifests applied with
+`kubectl apply -k`, and nothing records what was deployed or detects that it
+changed. The infrastructure track asks for the same lifecycle the AWS stacks
+have, plan, apply, re-plan, destroy, for a Kubernetes platform, without a cloud
+account. Autoscaling had never worked in a CI cluster: the backend's
+HorizontalPodAutoscaler reads CPU from the metrics API, which kind does not
+serve.
+
+**Decision.** Two Terraform roots under `terraform/kind`, each with a local
+state:
+
+- `cluster` creates a single-node kind cluster from a node image pinned by
+  digest, through the `tehcyx/kind` provider, and writes its kubeconfig;
+- `platform` installs metrics-server from its Helm chart (pinned chart and
+  image digest) and applies the admission policies (ADR-0032) and the `dev`
+  overlay as `kubernetes_manifest` resources, from the manifests Kustomize
+  renders. The policies are applied before the namespaces, the namespaces
+  before their contents, and the workloads last, each waiting for its rollout,
+  so the apply returns once the platform is running.
+
+Two roots, because the Kubernetes and Helm providers need the cluster's address
+when they are configured, before any resource exists; in one root the first
+plan would fail. Kustomize stays the source of the manifests, so the
+deployment verification (ADR-0015) and this stack deploy the same objects.
+`scripts/platform-deploy.sh` loads the service images built by the job into the
+node, applies both roots, requires both to re-plan with no changes, waits for
+metrics-server to report the node and for the backend's autoscaler to read CPU
+utilization, runs the end-to-end smoke test through the frontend, and destroys
+both roots, platform first, then checks that the node is gone. It runs on every
+pull request that touches the Terraform, its scripts, or the manifests.
+
+Alternatives rejected:
+
+- Creating the cluster with the kind CLI or action and managing only the
+  platform with Terraform: the cluster would stay outside the state, and
+  destroying it would be a script, not a plan.
+- The `kustomization` provider: it renders the overlays itself, but it is a
+  further community provider, and rendering with the same `kubectl kustomize`
+  the other jobs use keeps one renderer.
+- Wrapping the manifests in a Helm chart of the project: a second packaging of
+  the same objects that would drift from the overlays.
+- One root with the cluster and the platform: the providers cannot be configured
+  against a cluster that does not exist yet; the workarounds (targeted applies,
+  provider configuration from unknown values) are fragile.
+- A remote backend for these roots: the cluster lives as long as the job, and
+  its state would describe nothing once the runner is gone.
+
+**Consequences.** The platform job is the first time the HorizontalPodAutoscaler
+reads a metric in CI. `tehcyx/kind` is a community provider: it is pinned
+exactly, and the lock file records its checksums for every platform the
+project is developed on. metrics-server runs with `--kubelet-insecure-tls`,
+because kind's kubelets serve self-signed certificates; the flag is confined to
+this local platform. A `kubernetes_manifest` resource needs the API server
+during planning, so the platform root cannot be planned offline; the static
+checks validate it, and the platform job plans and applies it against the
+cluster it creates. The node image, chart, and providers are bumped by hand or
+by Dependabot's Terraform updates; the image digests are outside its reach.
+
+**Status.** Accepted (2026-12-08).
