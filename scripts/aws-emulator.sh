@@ -13,8 +13,9 @@
 # downloads keep the system roots).
 #
 # Usage:
-#   scripts/aws-emulator.sh up     start the emulator and print the environment
-#   scripts/aws-emulator.sh down   stop and remove it
+#   scripts/aws-emulator.sh up            start the emulator and print the environment
+#   scripts/aws-emulator.sh enforce-iam   authenticate and authorize every later request
+#   scripts/aws-emulator.sh down          stop and remove it
 #
 # Environment:
 #   AWS_EMULATOR_DIR    working directory for certificates (default: .aws-emulator)
@@ -139,6 +140,18 @@ up() {
   fail "emulator did not become ready at ${ENDPOINT}"
 }
 
+# The emulator starts without authentication, so setup can run as an
+# administrator. From this call on, every request must be signed with known
+# credentials and is checked against the caller's IAM policies; the static
+# credentials from "up" belong to no IAM identity and stop working. The body
+# must be sent as plain text: a form-encoded body never reaches the handler.
+enforce_iam() {
+  curl -fsS --cacert "${DIR}/ca.pem" -X POST -H 'Content-Type: text/plain' --data 0 \
+    "${ENDPOINT}/moto-api/reset-auth" >/dev/null \
+    || fail "the emulator did not accept the IAM enforcement switch"
+  echo "AWS emulator now enforces IAM" >&2
+}
+
 down() {
   case "${RUNTIME}" in
     docker) docker rm -f "${NAME}" >/dev/null 2>&1 || true ;;
@@ -149,6 +162,7 @@ down() {
 
 case "${1:-}" in
   up) up ;;
+  enforce-iam) enforce_iam ;;
   down) down ;;
-  *) fail "usage: $0 up|down" ;;
+  *) fail "usage: $0 up|enforce-iam|down" ;;
 esac
