@@ -3,7 +3,9 @@
 # Every change to the infrastructure code is checked statically, proven against
 # an AWS API emulator, and, on a pull request, planned against the
 # infrastructure of its base commit, with the result posted on the pull
-# request. No cloud account or credential is involved (ADR-0034).
+# request. A merge to main is applied as the CI apply role with the emulator
+# enforcing IAM (ADR-0037). No cloud account or credential is involved
+# (ADR-0034).
 name: Infrastructure
 
 on:
@@ -15,6 +17,8 @@ on:
       - scripts/verify-remote-state.sh
       - scripts/terraform-plan.sh
       - scripts/terraform-plan-summary.sh
+      - scripts/terraform-apply.sh
+      - scripts/github-oidc-token.sh
       - .github/workflows/infrastructure.yml
   push:
     branches: [main]
@@ -24,16 +28,21 @@ on:
       - scripts/verify-remote-state.sh
       - scripts/terraform-plan.sh
       - scripts/terraform-plan-summary.sh
+      - scripts/terraform-apply.sh
+      - scripts/github-oidc-token.sh
       - .github/workflows/infrastructure.yml
   workflow_dispatch:
 
-# Least-privilege default; only the comment job elevates its own scope.
+# Least-privilege default; the comment and apply jobs elevate their own scope.
 permissions:
   contents: read
 
+# A newer push supersedes a pull request run, but a run on main is never
+# cancelled: an apply interrupted halfway leaves a held lock and a partial
+# state behind.
 concurrency:
   group: infrastructure-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Exact CLI version for every Terraform job; the configuration's floor is 1.11.
@@ -281,3 +290,109 @@ jobs:
               const { data } = await github.rest.issues.createComment({ owner, repo, issue_number, body });
               core.info(`Created comment ${data.id}`);
             }
+
+  # ---------------------------------------------------------------------------
+  # Apply on merge (ADR-0037). The job is bound to the production environment,
+  # so GitHub issues it an OIDC token whose subject names that environment: the
+  # only subject the apply role trusts. The token's claims are checked against
+  # both roles' trust policies (the apply role must admit it, the plan role must
+  # refuse it), it is exchanged for role credentials, and the emulator then
+  # enforces IAM while the previous main is applied and this commit applied on
+  # top. Applies never overlap and are never cancelled.
+  # ---------------------------------------------------------------------------
+  apply:
+    name: Terraform apply (apply role, emulated AWS)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [static, state]
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: terraform-apply-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Full history, so the commit main pointed to before this push is
+      # available as the base, however many commits the push carried.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Start the AWS API emulator
+        env:
+          AWS_EMULATOR_DIR: ${{ runner.temp }}/aws-emulator
+        run: scripts/aws-emulator.sh up
+
+      - name: Request the OIDC token
+        run: scripts/github-oidc-token.sh "${RUNNER_TEMP}/oidc-token"
+
+      # A push that creates main has no previous commit; the stack is then
+      # applied from empty state.
+      - name: Apply as the apply role
+        env:
+          AWS_EMULATOR_DIR: ${{ runner.temp }}/aws-emulator
+          BEFORE: ${{ github.event.before }}
+          OIDC_EXPECT: apply=admit plan=refuse
+        run: |
+          base=""
+          if [ -n "${BEFORE//0/}" ]; then base="${BEFORE}"; fi
+          OIDC_TOKEN_FILE="${RUNNER_TEMP}/oidc-token" scripts/terraform-apply.sh ${base}
+
+      - name: Emulator logs
+        if: failure()
+        run: docker logs aws-emulator 2>&1 | tail -n 200
+
+  # ---------------------------------------------------------------------------
+  # Apply rehearsal on pull requests: the same script, so a change that the
+  # apply role could not apply fails before it merges. A pull request's token
+  # names the pull_request subject, which the apply role must refuse and the
+  # plan role must admit; the emulator issues the apply role's credentials
+  # anyway (ADR-0034), which is why the trust check is asserted explicitly.
+  # Pull requests from forks receive no token and rehearse with a placeholder.
+  # ---------------------------------------------------------------------------
+  apply-rehearsal:
+    name: Terraform apply rehearsal (emulated AWS)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Start the AWS API emulator
+        env:
+          AWS_EMULATOR_DIR: ${{ runner.temp }}/aws-emulator
+        run: scripts/aws-emulator.sh up
+
+      - name: Request the OIDC token
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        run: scripts/github-oidc-token.sh "${RUNNER_TEMP}/oidc-token"
+
+      - name: Rehearse the apply against the base commit
+        env:
+          AWS_EMULATOR_DIR: ${{ runner.temp }}/aws-emulator
+        run: |
+          if [ -s "${RUNNER_TEMP}/oidc-token" ]; then
+            export OIDC_TOKEN_FILE="${RUNNER_TEMP}/oidc-token" OIDC_EXPECT="apply=refuse plan=admit"
+          fi
+          scripts/terraform-apply.sh HEAD^1
+
+      - name: Emulator logs
+        if: failure()
+        run: docker logs aws-emulator 2>&1 | tail -n 200
