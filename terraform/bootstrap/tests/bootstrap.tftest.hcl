@@ -28,15 +28,15 @@ run "trust_policies_pin_exact_subjects" {
 
   assert {
     condition = toset(flatten([jsondecode(data.aws_iam_policy_document.plan_trust.json).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"]])) == toset([
-      "repo:Carlosmarroquin20/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices:pull_request",
-      "repo:Carlosmarroquin20/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices:ref:refs/heads/main",
+      "repo:Carlosmarroquin20@60626200/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices@1327175297:pull_request",
+      "repo:Carlosmarroquin20@60626200/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices@1327175297:ref:refs/heads/main",
     ])
     error_message = "The plan role must trust pull requests and main of this repository only."
   }
 
   assert {
     condition = toset(flatten([jsondecode(data.aws_iam_policy_document.apply_trust.json).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"]])) == toset([
-      "repo:Carlosmarroquin20/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices:environment:production",
+      "repo:Carlosmarroquin20@60626200/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices@1327175297:environment:production",
     ])
     error_message = "The apply role must trust the protected environment only."
   }
@@ -210,6 +210,32 @@ run "emulator_mode_changes_only_the_bucket_policy" {
     condition     = length(aws_s3_bucket_policy.state) == 0
     error_message = "The emulator cannot evaluate policy conditions, so the policy is omitted there."
   }
+}
+
+run "name_only_subjects_without_ids" {
+  command = plan
+
+  variables {
+    github_owner_id      = ""
+    github_repository_id = ""
+  }
+
+  assert {
+    condition = toset(flatten([jsondecode(data.aws_iam_policy_document.apply_trust.json).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"]])) == toset([
+      "repo:Carlosmarroquin20/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices:environment:production",
+    ])
+    error_message = "Without IDs the subject must take the name-only form older repositories receive."
+  }
+}
+
+run "rejects_a_half_specified_identity" {
+  command = plan
+
+  variables {
+    github_owner_id = ""
+  }
+
+  expect_failures = [var.github_repository_id]
 }
 
 run "rejects_wildcard_repository" {
