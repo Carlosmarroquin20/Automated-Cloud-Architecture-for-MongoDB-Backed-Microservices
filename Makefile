@@ -2,7 +2,7 @@
 # the pipeline enforce the same checks. Requires GNU make.
 
 .DEFAULT_GOAL := help
-.PHONY: help install lint typecheck test contract openapi check up down observability-up validate state-verify infra-lint infra-plan infra-apply images platform infra-local
+.PHONY: help install lint typecheck test contract openapi check up down observability-up validate state-verify infra-lint infra-plan infra-apply infra-drift images platform infra-local
 
 BACKEND := src/backend
 AUDIT := src/audit
@@ -80,6 +80,9 @@ APPLY_BASE ?= origin/main
 infra-apply: ## Apply APPLY_BASE, then HEAD, as the CI apply role on the AWS emulator with IAM enforced; read back and destroy
 	eval "$$(scripts/aws-emulator.sh up)" && scripts/terraform-apply.sh $(APPLY_BASE); status=$$?; scripts/aws-emulator.sh down; exit $$status
 
+infra-drift: ## Change the stack outside Terraform on the AWS emulator; the plan role must report it, the apply role reconcile it
+	eval "$$(scripts/aws-emulator.sh up)" && scripts/terraform-drift.sh; status=$$?; scripts/aws-emulator.sh down; exit $$status
+
 images: ## Build the three service images under the tags the kind platform loads
 	docker build -t mongodb-microservice-backend:latest $(BACKEND)
 	docker build -t mongodb-microservice-frontend:latest $(FRONTEND)
@@ -88,4 +91,4 @@ images: ## Build the three service images under the tags the kind platform loads
 platform: images ## Deploy the platform on a new kind cluster with Terraform, smoke test it, destroy it (KEEP_PLATFORM=1 keeps it)
 	scripts/platform-deploy.sh
 
-infra-local: infra-lint infra-plan infra-apply platform ## Run every Infrastructure workflow job locally, in the order CI runs them
+infra-local: infra-lint infra-plan infra-apply infra-drift platform ## Run every Infrastructure and Drift job locally, in the order CI runs them
