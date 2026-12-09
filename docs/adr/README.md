@@ -1039,9 +1039,10 @@ with owner and repository IDs for this repository, so every assume-role would
 have failed in a real account (ADR-0035, amended). The `production` environment
 is the boundary of the apply role: a workflow on any branch that names it
 receives the apply subject unless the environment admits deployments from
-`main` only. That is a repository setting, not code in this repository, and it
-must be set before the roles are used in a real account. The environment needs
-no secret. An apply costs about three minutes of runner time.
+`main` only. The environment was created with a deployment branch policy that
+admits `main` and nothing else; that is a repository setting, not code in this
+repository, so a fork or a copy of the repository must set it again before its
+roles are used in a real account. The environment needs no secret. An apply costs about three minutes of runner time.
 
 **Status.** Accepted (2026-12-08).
 

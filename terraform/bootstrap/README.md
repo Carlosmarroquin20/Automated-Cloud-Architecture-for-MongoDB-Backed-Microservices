@@ -26,8 +26,10 @@ an older repository whose tokens still carry name-only subjects, set both
 variables to `""`; setting only one is rejected.
 
 The apply role trusts `environment:production`. Any workflow that names that
-environment receives the subject, so restrict the environment's deployment
-branches to `main` before using the roles in a real account.
+environment receives the subject, so the environment admits deployments from
+`main` only (Settings > Environments > production > Deployment branches). The
+setting lives in the repository, not in this code: set it again in any copy of
+the repository before using its roles in a real account.
 
 ## Least privilege, and how it was derived
 
