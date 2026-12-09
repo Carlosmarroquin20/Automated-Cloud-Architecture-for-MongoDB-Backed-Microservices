@@ -145,19 +145,26 @@ expect "plan after the out-of-band changes (detailed exit code)" \
   "$(plan_exit_code plan "${WORK}/drift.log" -out="${WORK}/drift.tfplan")" "2"
 app_as plan show -json "${WORK}/drift.tfplan" >"${WORK}/drift.json"
 
-# Drifted attributes are the top-level ones whose refreshed value differs from
-# the recorded one; values themselves never leave this file.
+# Drift is what a plan must change back. resource_drift alone also lists
+# refresh differences that change nothing (tags read back as {} instead of
+# null, computed block attributes, a role's read-only view of an inline policy
+# managed by its own resource), which would turn every run into an alert. The
+# report therefore keeps the drifted resources that have a planned change, with
+# their top-level attributes whose refreshed value differs from the recorded
+# one; values never leave this file.
 jq -S '
+  [.resource_changes[] | select(.change.actions != ["no-op"])
+    | {key: .address, value: .change.actions}] | from_entries' \
+  "${WORK}/drift.json" >"${WORK}/planned.json"
+jq -S --slurpfile planned "${WORK}/planned.json" '
   [.resource_drift[]?
+    | .address as $address
+    | select($planned[0] | has($address))
     | .change as $c
     | {key: .address,
        value: [($c.before // {}) + ($c.after // {}) | keys[]
                | select($c.before[.] != $c.after[.])] | unique}]
   | from_entries' "${WORK}/drift.json" >"${WORK}/drifted.json"
-jq -S '
-  [.resource_changes[] | select(.change.actions != ["no-op"])
-    | {key: .address, value: .change.actions}] | from_entries' \
-  "${WORK}/drift.json" >"${WORK}/planned.json"
 expect "resources changed outside Terraform, with their attributes" \
   "$(jq -c . "${WORK}/drifted.json")" "$(jq -cS . <<<"${EXPECTED_DRIFT}")"
 expect "planned changes" "$(jq -c . "${WORK}/planned.json")" \
