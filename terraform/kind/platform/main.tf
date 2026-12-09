@@ -54,18 +54,33 @@ locals {
   ]
 }
 
+# Terraform owns every field its manifests declare. A field changed with kubectl
+# (kubectl patch, edit, or apply) is recorded by the API server under another
+# field manager, and server-side apply then refuses to take it back; forcing
+# conflicts lets a plan that reverts drift apply (ADR-0039). Fields a controller
+# owns, such as an autoscaled replica count, are not declared, so forcing never
+# reaches them.
+#
 # The policies are admitted before any workload, so every Pod the platform
 # creates passes through them.
 resource "kubernetes_manifest" "policy" {
   for_each = toset(keys(local.policies))
 
   manifest = local.policies[each.key]
+
+  field_manager {
+    force_conflicts = true
+  }
 }
 
 resource "kubernetes_manifest" "namespace" {
   for_each = toset(local.namespace_keys)
 
   manifest = local.platform[each.key]
+
+  field_manager {
+    force_conflicts = true
+  }
 
   depends_on = [kubernetes_manifest.policy]
 }
@@ -74,6 +89,10 @@ resource "kubernetes_manifest" "object" {
   for_each = toset(local.object_keys)
 
   manifest = local.platform[each.key]
+
+  field_manager {
+    force_conflicts = true
+  }
 
   depends_on = [kubernetes_manifest.namespace]
 }
@@ -84,6 +103,10 @@ resource "kubernetes_manifest" "workload" {
   for_each = toset(local.workload_keys)
 
   manifest = local.platform[each.key]
+
+  field_manager {
+    force_conflicts = true
+  }
 
   wait {
     rollout = true
