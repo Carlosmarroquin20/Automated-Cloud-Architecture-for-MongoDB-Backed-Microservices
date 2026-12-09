@@ -15,12 +15,23 @@ resource "aws_iam_openid_connect_provider" "github" {
 }
 
 locals {
+  # The repository segment of the subject, in the form GitHub issues for this
+  # repository (see github_repository_id).
+  github_subject_repository = (
+    var.github_repository_id == ""
+    ? var.github_repository
+    : format("%s@%s/%s@%s",
+      split("/", var.github_repository)[0], var.github_owner_id,
+      split("/", var.github_repository)[1], var.github_repository_id,
+    )
+  )
+
   plan_subjects = [
-    "repo:${var.github_repository}:pull_request",
-    "repo:${var.github_repository}:ref:refs/heads/main",
+    "repo:${local.github_subject_repository}:pull_request",
+    "repo:${local.github_subject_repository}:ref:refs/heads/main",
   ]
   apply_subjects = [
-    "repo:${var.github_repository}:environment:${var.apply_environment}",
+    "repo:${local.github_subject_repository}:environment:${var.apply_environment}",
   ]
 }
 

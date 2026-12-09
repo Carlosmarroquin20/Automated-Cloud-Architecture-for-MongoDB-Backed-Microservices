@@ -12,7 +12,24 @@ per account by an administrator.
 | Policy `<project>-workload-boundary` | Permissions boundary every role created by the apply role must carry |
 
 Design and rejected alternatives: ADR-0005 (state), ADR-0034 (emulator),
-ADR-0035 (CI identity).
+ADR-0035 (CI identity), ADR-0037 (apply on merge).
+
+## Trust subjects
+
+Both trust policies match the token's audience and subject exactly. GitHub puts
+the owner and repository IDs in the subject of repositories created, renamed,
+or transferred after 2026-07-15
+(`repo:<owner>@<owner_id>/<repo>@<repo_id>:...`), so the subjects are built from
+`github_owner_id` and `github_repository_id`, which default to this repository.
+A repository re-created under the same name has new IDs and is not trusted. For
+an older repository whose tokens still carry name-only subjects, set both
+variables to `""`; setting only one is rejected.
+
+The apply role trusts `environment:production`. Any workflow that names that
+environment receives the subject, so the environment admits deployments from
+`main` only (Settings > Environments > production > Deployment branches). The
+setting lives in the repository, not in this code: set it again in any copy of
+the repository before using its roles in a real account.
 
 ## Least privilege, and how it was derived
 
@@ -32,7 +49,9 @@ manages. Explicit denies protect the state bucket's settings and version history
 `terraform test` runs offline (static credentials, overridden account) and
 checks what the emulator cannot evaluate: exact trust subjects and audience, no
 wildcard actions, a plan role that writes only lock objects, every escalation
-path gated by the boundary, and the bucket's protections.
+path gated by the boundary, and the bucket's protections. Under IAM enforcement,
+CI then applies, updates, and destroys the application stack as the apply role
+and requires out-of-scope calls to be refused (ADR-0037).
 
 ## Applying to a real account
 

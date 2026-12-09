@@ -76,6 +76,8 @@ updates:
     directories:
       - /terraform
       - /terraform/bootstrap
+      - /terraform/kind/cluster
+      - /terraform/kind/platform
     schedule:
       interval: weekly
     groups:

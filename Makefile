@@ -2,7 +2,7 @@
 # the pipeline enforce the same checks. Requires GNU make.
 
 .DEFAULT_GOAL := help
-.PHONY: help install lint typecheck test contract openapi check up down observability-up validate state-verify infra-lint infra-plan
+.PHONY: help install lint typecheck test contract openapi check up down observability-up validate state-verify infra-lint infra-plan infra-apply images platform infra-local
 
 BACKEND := src/backend
 AUDIT := src/audit
@@ -57,6 +57,10 @@ validate: ## Validate and test Terraform (>= 1.11), validate Kubernetes manifest
 	terraform -chdir=terraform/bootstrap init -backend=false -input=false >/dev/null
 	terraform -chdir=terraform/bootstrap validate -no-color
 	terraform -chdir=terraform/bootstrap test -no-color
+	terraform -chdir=terraform/kind/cluster init -backend=false -input=false >/dev/null
+	terraform -chdir=terraform/kind/cluster validate -no-color
+	terraform -chdir=terraform/kind/platform init -backend=false -input=false >/dev/null
+	terraform -chdir=terraform/kind/platform validate -no-color
 	kubectl kustomize k8s/base >/dev/null
 	kubectl kustomize k8s/overlays/dev >/dev/null
 	kubectl kustomize k8s/monitoring >/dev/null
@@ -71,3 +75,17 @@ infra-lint: ## Lint the Terraform code (tflint) and gate it on HIGH/CRITICAL mis
 PLAN_BASE ?= origin/main
 infra-plan: ## Plan both stacks against PLAN_BASE (default origin/main) on the AWS emulator and print the summary
 	eval "$$(scripts/aws-emulator.sh up)" && scripts/terraform-plan.sh .terraform-plan $(PLAN_BASE) && scripts/terraform-plan-summary.sh .terraform-plan; status=$$?; scripts/aws-emulator.sh down; exit $$status
+
+APPLY_BASE ?= origin/main
+infra-apply: ## Apply APPLY_BASE, then HEAD, as the CI apply role on the AWS emulator with IAM enforced; read back and destroy
+	eval "$$(scripts/aws-emulator.sh up)" && scripts/terraform-apply.sh $(APPLY_BASE); status=$$?; scripts/aws-emulator.sh down; exit $$status
+
+images: ## Build the three service images under the tags the kind platform loads
+	docker build -t mongodb-microservice-backend:latest $(BACKEND)
+	docker build -t mongodb-microservice-frontend:latest $(FRONTEND)
+	docker build -t mongodb-microservice-audit:latest $(AUDIT)
+
+platform: images ## Deploy the platform on a new kind cluster with Terraform, smoke test it, destroy it (KEEP_PLATFORM=1 keeps it)
+	scripts/platform-deploy.sh
+
+infra-local: infra-lint infra-plan infra-apply platform ## Run every Infrastructure workflow job locally, in the order CI runs them

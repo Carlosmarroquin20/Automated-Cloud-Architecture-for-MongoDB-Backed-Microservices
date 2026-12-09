@@ -31,6 +31,32 @@ variable "github_repository" {
   }
 }
 
+# Repositories created, renamed, or transferred after 2026-07-15 receive OIDC
+# subjects that carry the owner's and the repository's immutable IDs
+# (repo:owner@123/name@456:...); a name-only subject never matches them. The
+# IDs also keep a trust policy from following a name to a different repository
+# after a rename or a transfer. Empty IDs produce the name-only form older
+# repositories still receive.
+variable "github_owner_id" {
+  description = "Immutable ID of the repository owner, as GitHub puts it in OIDC subjects. Empty for the name-only form."
+  type        = string
+  default     = "60626200"
+}
+
+variable "github_repository_id" {
+  description = "Immutable ID of the repository, as GitHub puts it in OIDC subjects. Empty for the name-only form."
+  type        = string
+  default     = "1327175297"
+
+  validation {
+    condition = (
+      (var.github_repository_id == "" && var.github_owner_id == "")
+      || (can(regex("^[0-9]+$", var.github_repository_id)) && can(regex("^[0-9]+$", var.github_owner_id)))
+    )
+    error_message = "github_owner_id and github_repository_id must both be numeric IDs, or both be empty."
+  }
+}
+
 variable "apply_environment" {
   description = "GitHub environment whose jobs may assume the apply role."
   type        = string
