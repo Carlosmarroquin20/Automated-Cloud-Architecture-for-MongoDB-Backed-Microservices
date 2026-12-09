@@ -102,6 +102,21 @@ merged commit as the apply role, requires a re-plan with no changes, reads the
 security properties back with the AWS CLI, and destroys the stack as the same
 role.
 
+## Drift detection
+
+The `Drift` workflow runs daily, on demand, and on pull requests that touch the
+infrastructure code (ADR-0039). `scripts/terraform-drift.sh` stands up the
+stack, then an operator identity opens SSH to the internet on the application
+security group and widens the instance role's inline policy, both outside
+Terraform. The plan role, which is what the job's token is trusted for, must
+first plan the untouched stack clean, then report exactly those two resources
+and attributes, plan an update of each and nothing else, and be refused when it
+tries to revert the drift. The reviewed plan is applied as the apply role and a
+new plan must be clean. The report goes to the job summary: addresses,
+attribute names, and Terraform's rendering of the plan, which masks sensitive
+values. The same workflow runs the kind platform's drift checks
+([kind roots](kind/README.md)).
+
 Accepted Trivy findings carry an inline `#trivy:ignore:<rule>` comment next to
 the resource with the reason; every other HIGH or CRITICAL finding fails the
 check. Locally:
@@ -111,11 +126,12 @@ make infra-lint                         # tflint and trivy on PATH
 make infra-plan                         # plan against origin/main on the emulator
 make infra-plan PLAN_BASE=<commit>      # against another base
 make infra-apply                        # apply origin/main, then HEAD, as the apply role
+make infra-drift                        # drift outside Terraform, detected and reconciled
 make platform                           # build the images, deploy on kind, smoke test, destroy
 make infra-local                        # every job above, in the order CI runs them
 ```
 
 These targets run the same scripts as the workflow and need a Linux shell with
 Docker, Terraform 1.11 or later, the AWS CLI, `jq`, `kubectl`, TFLint, and
-Trivy. Without a token, `infra-apply` skips the trust check, which only a
-GitHub-issued token can exercise.
+Trivy. Without a token, `infra-apply` and `infra-drift` skip the trust check,
+which only a GitHub-issued token can exercise.

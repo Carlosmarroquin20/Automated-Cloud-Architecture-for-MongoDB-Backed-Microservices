@@ -7,6 +7,7 @@ free tiers.
 
 [![CI](https://github.com/Carlosmarroquin20/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices/actions/workflows/ci.yml/badge.svg)](https://github.com/Carlosmarroquin20/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Carlosmarroquin20/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices/actions/workflows/codeql.yml/badge.svg)](https://github.com/Carlosmarroquin20/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices/actions/workflows/codeql.yml)
+[![Drift](https://github.com/Carlosmarroquin20/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices/actions/workflows/drift.yml/badge.svg?event=schedule)](https://github.com/Carlosmarroquin20/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices/actions/workflows/drift.yml)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Carlosmarroquin20/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices/badge)](https://securityscorecards.dev/viewer/?uri=github.com/Carlosmarroquin20/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices)
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
@@ -312,7 +313,7 @@ ephemeral cluster.
 | Stage | Tooling |
 |-------|---------|
 | Lint · type-check · test | ruff, mypy `--strict`, pytest for both services (Python 3.10–3.12 matrix); ESLint, tsc, Vitest |
-| Infrastructure (Terraform changes) | `fmt`, `validate`, offline `terraform test`, TFLint, Trivy as a blocking gate; remote state and locking proven against an AWS API emulator; a plan against the base commit posted on the pull request; apply on merge as the least-privilege CI role with IAM enforced, rehearsed on every pull request with a real GitHub OIDC token; a kind cluster and the platform deployed with Terraform and Helm, smoke tested, and destroyed |
+| Infrastructure (Terraform changes) | `fmt`, `validate`, offline `terraform test`, TFLint, Trivy as a blocking gate; remote state and locking proven against an AWS API emulator; a plan against the base commit posted on the pull request; apply on merge as the least-privilege CI role with IAM enforced, rehearsed on every pull request with a real GitHub OIDC token; a kind cluster and the platform deployed with Terraform and Helm, smoke tested, and destroyed; daily drift detection on both stacks, proven by changes made outside Terraform that the read-only plan role must report exactly |
 | Manifest validation | Kustomize render validated with kubeconform; promtool; admission policies unit-tested and evaluated against every workload |
 | Static analysis | CodeQL (Python, TypeScript); Hadolint (Dockerfiles) |
 | Supply chain | gitleaks secret scan, dependency review, Dependabot |

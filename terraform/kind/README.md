@@ -35,7 +35,11 @@ both roots, and requires that:
 - metrics-server reports node metrics, and the backend's HorizontalPodAutoscaler
   reads CPU utilization;
 - the end-to-end smoke test (`scripts/smoke-test.sh`) passes through the
-  frontend.
+  frontend;
+- drift is told apart from ownership (ADR-0039): the backend scaled outside
+  Terraform, as its autoscaler would, plans clean, while a ConfigMap edited
+  with `kubectl` is planned as an update of exactly that object and restored by
+  applying the plan.
 
 It then destroys the platform, then the cluster, and checks that the node
 container is gone. It needs Docker, Terraform 1.11 or later, `kubectl`, `curl`,
@@ -53,3 +57,11 @@ Terraform, its scripts, or the manifests.
   serve self-signed certificates. The flag belongs to this local platform only.
 - A `kubernetes_manifest` resource needs the API server to plan, so the platform
   root is validated offline and planned only against a running cluster.
+- Fields absent from a manifest are not compared. A workload scaled by a
+  HorizontalPodAutoscaler therefore declares no `spec.replicas`, and a
+  precondition refuses one that does: the declared count would be reported as
+  drift whenever the autoscaler scales and restored on every apply.
+- The manifests force field-manager conflicts: a field changed with `kubectl`
+  belongs to another field manager, and server-side apply would otherwise
+  refuse the plan that reverts it. Only declared fields are taken back.
+- The `Drift` workflow runs this script daily as well.

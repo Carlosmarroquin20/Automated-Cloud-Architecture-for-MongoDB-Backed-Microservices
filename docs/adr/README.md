@@ -47,7 +47,8 @@ looks the way it does, not merely *what* it contains.
 | 0035 | CI identity through OIDC federation | Accepted (amended) |
 | 0036 | Pull request plans against the base commit | Accepted |
 | 0037 | Apply on merge as the CI apply role | Accepted |
-| 0038 | Kubernetes platform managed by Terraform on kind | Accepted |
+| 0038 | Kubernetes platform managed by Terraform on kind | Accepted (amended) |
+| 0039 | Drift detection proven daily | Accepted |
 
 ---
 
@@ -1107,4 +1108,105 @@ checks validate it, and the platform job plans and applies it against the
 cluster it creates. The node image, chart, and providers are bumped by hand or
 by Dependabot's Terraform updates; the image digests are outside its reach.
 
-**Status.** Accepted (2026-12-08).
+**Status.** Accepted (amended 2026-12-09). The backend Deployment declared
+`replicas: 2` while its HorizontalPodAutoscaler scales it between 2 and 5. The
+re-plan right after an apply could not show the conflict, because the
+autoscaler was still at its minimum; in a cluster that lives longer, every scale
+would read as drift and every apply would undo it. The Deployment no longer
+declares a replica count, and the platform root refuses an autoscaled workload
+that declares one. Its manifests also force field-manager conflicts, without
+which a plan reverting a change made with `kubectl` failed to apply (ADR-0039).
+
+## ADR-0039 — Drift detection proven daily
+
+**Context.** Infrastructure changes made outside Terraform, from a console
+during an incident or by another tool, are invisible until a later apply
+reverts them or fails on them. Detection needs a schedule, an identity that can
+read everything and change nothing, and a signal precise enough that an alert
+is acted on. The emulator and the kind cluster start empty on every run, so
+nothing in them ever drifts by itself: a detector that never fires cannot be
+told apart from one that is broken.
+
+**Decision.** A `Drift` workflow runs every day (05:17 UTC), on demand, and on
+pull requests that change the infrastructure code or the drift check. It
+stands up what `main` describes, changes it outside Terraform the way an
+operator would, and requires the detector to report exactly those changes:
+
+- **AWS stack** (`scripts/terraform-drift.sh`). An administrator applies the
+  bootstrap and application stacks, the state that the apply job maintains, and
+  creates an IAM user standing for an operator with console access. The job's
+  own OIDC token is checked against both trust policies: a scheduled run on
+  `main` and a pull request must be admitted by the plan role and refused by the
+  apply role, so detection runs with read-only credentials. With IAM enforced,
+  the plan role must plan the untouched stack clean (a detector that reports
+  drift on an untouched stack is noise). The operator then opens SSH to the
+  internet on the application security group and widens the instance role's
+  inline policy to every S3 action. The plan role's plan must exit 2, name
+  exactly those two resources with exactly the drifted attributes (`ingress`,
+  `policy`), plan an in-place update of each and nothing else, and the plan
+  role must be refused when it tries to revert the drift itself. The saved plan
+  is applied as the apply role, the AWS CLI must show the rule and the statement
+  gone, and a new plan must be clean.
+- **Kubernetes platform** (`scripts/platform-deploy.sh`, ADR-0038). A scale the
+  backend's autoscaler owns must not read as drift, and a ConfigMap edited with
+  `kubectl` must be planned as an update of exactly that object and restored by
+  applying the plan. The backend Deployment no longer declares a replica count,
+  and the platform root has a precondition that refuses an autoscaled workload
+  that declares one. The platform's manifests force field-manager conflicts:
+  a field changed with `kubectl` is recorded under another field manager, and
+  server-side apply refused the plan that reverted it until Terraform was
+  allowed to take its own fields back. Fields a controller owns are not
+  declared, so forcing never reaches them.
+
+The signal is what a plan must change back. Terraform's `resource_drift` also
+lists refresh differences that change nothing; on the first run it reported
+four more resources than were changed (tags read back as `{}` instead of
+`null`, a computed block on the instance, the role's read-only view of the
+inline policy managed by its own resource), and alerting on those would turn
+every run into an alert. The report keeps the drifted resources that have a
+planned change, with their drifted attribute names, and appends Terraform's own
+rendering of the plan, which masks sensitive values; values never enter the
+report otherwise.
+
+Alternatives rejected:
+
+- `terraform plan -refresh-only` as the detector: it reports the same refresh
+  noise and nothing about what reconciling would change.
+- driftctl: in maintenance mode since 2023, and it compares against a cloud
+  inventory the emulator cannot fully provide.
+- Hosted drift detection (Terraform Cloud, Spacelift): accounts, against the
+  constraint.
+- Reconciling automatically when drift is found: a change made during an
+  incident may be the fix, and reverting it unattended could undo it. In this
+  workflow the reconciliation proves that the apply role can revert drift; in a
+  real account it is a decision, taken by re-running the apply from `main` or by
+  codifying the change.
+- Opening an issue on every detection: the injected drift is detected on every
+  run by design, so an issue would open daily. A failed run is the signal, and
+  GitHub notifies it; an issue becomes useful once a real account replaces the
+  injection.
+- Keeping the replica count and marking it computed in Terraform: the other
+  deployment path (`kubectl apply -k` in the CI deployment) would still reset
+  it, and Kubernetes recommends removing the field when an autoscaler manages
+  the workload.
+
+**Consequences.** Two defects of the Kubernetes platform (ADR-0038) surfaced
+only because drift was exercised: the replica count fought the autoscaler, and
+drift made with `kubectl` could be detected but not reverted. The plan role's
+`ref:refs/heads/main` subject, so far only asserted by the offline tests, is
+exercised daily with a token GitHub issues.
+Detecting drift took the plan role through a full plan under enforced IAM for
+the first time. The reconciliation applies a plan made by another identity,
+the reviewed one, so what is applied is what was reported. Removing the
+apply role's `ec2:RevokeSecurityGroupIngress`, or granting it to the plan role,
+fails the run. The report names attributes at the top level (`ingress`, not
+which rule); the rendered plan shows the rule. The autoscaler check races the
+autoscaler, which scales back to its minimum within seconds; it counts only
+when the scaled value survives the plan and retries up to three times. GitHub
+disables scheduled workflows in a public repository after 60 days without
+activity, and notifies the user who last changed the schedule when a scheduled
+run fails. Against a real
+account the workflow keeps the plan and the report and drops the injection and
+the reconciliation: exit code 2 from the plan role is the alert.
+
+**Status.** Accepted (2026-12-09).

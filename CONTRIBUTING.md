@@ -73,6 +73,7 @@ make validate      # terraform fmt, validate and tests for every root, kustomize
 make infra-lint    # tflint and trivy
 make infra-plan    # plan against origin/main on the AWS emulator
 make infra-apply   # apply as the CI apply role on the emulator, with IAM enforced
+make infra-drift   # change the stack outside Terraform; detect and reconcile it
 make platform      # deploy the platform on kind with Terraform, smoke test, destroy
 make infra-local   # every Infrastructure workflow job, in CI order
 ```
