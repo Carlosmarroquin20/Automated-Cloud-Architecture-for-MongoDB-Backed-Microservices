@@ -1,0 +1,151 @@
+# Daily drift detection for both stacks (ADR-0039).
+#
+# Each run stands up the infrastructure main describes, changes it outside
+# Terraform the way an operator would, and requires the read-only plan role to
+# report exactly those changes and the reviewed plan to reconcile them. The
+# emulator and the kind cluster start empty, so the drift is injected: the run
+# proves the detector, its identity, and its report every day, and against a
+# real account the same plan, without the injection, is the detection. No cloud
+# account or credential is involved (ADR-0034).
+name: Drift
+
+on:
+  schedule:
+    # Daily, off the top of the hour to avoid the scheduler's peak.
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - terraform/**
+      - scripts/aws-emulator.sh
+      - scripts/github-oidc-token.sh
+      - scripts/lib/**
+      - scripts/terraform-drift.sh
+      - .github/workflows/drift.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: drift-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TERRAFORM_VERSION: "1.17.2"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # AWS stack. A scheduled or dispatched run on main receives the
+  # ref:refs/heads/main subject and a pull request the pull_request subject;
+  # both must be admitted by the plan role and refused by the apply role, so
+  # detection runs with read-only credentials. The reconciliation applies the
+  # reviewed plan as the apply role, standing for the apply job a real account
+  # would run from main. Forks receive no token and use a placeholder.
+  # ---------------------------------------------------------------------------
+  aws:
+    name: Drift on emulated AWS
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Start the AWS API emulator
+        env:
+          AWS_EMULATOR_DIR: ${{ runner.temp }}/aws-emulator
+        run: scripts/aws-emulator.sh up
+
+      - name: Request the OIDC token
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        run: scripts/github-oidc-token.sh "${RUNNER_TEMP}/oidc-token"
+
+      - name: Detect, report, and reconcile drift
+        env:
+          AWS_EMULATOR_DIR: ${{ runner.temp }}/aws-emulator
+        run: |
+          if [ -s "${RUNNER_TEMP}/oidc-token" ]; then
+            export OIDC_TOKEN_FILE="${RUNNER_TEMP}/oidc-token" OIDC_EXPECT="plan=admit apply=refuse"
+          fi
+          scripts/terraform-drift.sh
+
+      - name: Emulator logs
+        if: failure()
+        run: docker logs aws-emulator 2>&1 | tail -n 200
+
+  # ---------------------------------------------------------------------------
+  # Kubernetes platform. scripts/platform-deploy.sh deploys the platform with
+  # Terraform and includes the drift checks; pull requests already run it in
+  # the Infrastructure workflow, so it runs here on the schedule only.
+  # ---------------------------------------------------------------------------
+  platform:
+    name: Drift on the kind platform
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build backend image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: src/backend
+          file: src/backend/Dockerfile
+          load: true
+          push: false
+          tags: mongodb-microservice-backend:latest
+          cache-from: type=gha,scope=backend
+
+      - name: Build frontend image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: src/frontend
+          file: src/frontend/Dockerfile
+          load: true
+          push: false
+          tags: mongodb-microservice-frontend:latest
+          cache-from: type=gha,scope=frontend
+
+      - name: Build audit image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: src/audit
+          file: src/audit/Dockerfile
+          load: true
+          push: false
+          tags: mongodb-microservice-audit:latest
+          cache-from: type=gha,scope=audit
+
+      - name: Deploy, check drift, and tear down
+        env:
+          PLATFORM_DIR: ${{ runner.temp }}/platform
+        run: scripts/platform-deploy.sh
+
+      - name: Diagnostics
+        if: failure()
+        env:
+          KUBECONFIG: ${{ runner.temp }}/platform/kubeconfig
+        run: |
+          [ -f "${KUBECONFIG}" ] || { echo "no cluster was created"; exit 0; }
+          kubectl get pods -A -o wide || true
+          kubectl -n microservice get events --sort-by=.lastTimestamp || true
