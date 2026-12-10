@@ -251,6 +251,7 @@ behind the same origin.
 | 5 | CI/CD — GitHub Actions (lint, test, scan, deploy) | ✅ Complete |
 | 6 | Observability — Prometheus metrics, Grafana dashboards | ✅ Complete |
 | + | Event-driven integration — outbox, NATS JetStream, audit service, cross-service tracing | ✅ Complete |
+| + | Infrastructure delivery — remote state, PR plans, apply on merge, kind platform, daily drift ([details](#infrastructure-delivery)) | ✅ Complete |
 
 ## Getting Started
 
@@ -325,6 +326,72 @@ GitHub Container Registry with build provenance and an SBOM. All scanners surfac
 findings in the repository Security tab. The pipeline runs entirely on
 GitHub-hosted runners within the free tier and requires no external secrets — the
 registry credential is the ephemeral `GITHUB_TOKEN`.
+
+## Infrastructure delivery
+
+Terraform changes travel the same path a team would use against a real AWS
+account, without one: every AWS call goes to an API emulator (Moto) started on
+the runner, every Kubernetes call to a kind cluster created for the job, and
+the CI roles are reached with real OIDC tokens issued by GitHub. Design and rejected
+alternatives: ADR-0005 and ADR-0034 to ADR-0039; operating detail in
+[terraform/README.md](terraform/README.md).
+
+```mermaid
+flowchart LR
+  PR["Pull request"] --> Checks["Static checks<br/>fmt, validate, tests,<br/>TFLint, Trivy"]
+  PR --> Plan["Plan against the<br/>base commit"]
+  PR --> Rehearsal["Apply rehearsal<br/>PR token: plan role only"]
+  PR --> Kind["kind platform<br/>apply, smoke test, drift"]
+  Plan --> Comment["Plan comment<br/>on the pull request"]
+  Checks --> Merge{"Review and<br/>merge to main"}
+  Comment --> Merge
+  Rehearsal --> Merge
+  Kind --> Merge
+  Merge --> Apply["Apply as the apply role<br/>production environment"]
+  Apply --> Drift["Daily drift check<br/>read-only plan role"]
+  Drift -->|"exit 2: report"| Decide{"Keep the change?"}
+  Decide -->|"yes: codify it"| PR
+  Decide -->|"no: revert it"| Apply
+```
+
+| Stage | Evidence |
+|-------|----------|
+| Plan comment on a pull request | [PR #82](https://github.com/Carlosmarroquin20/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices/pull/82#issuecomment-7533349517): two in-place updates to the bootstrap trust policies, nothing else |
+| Checks, plan, and apply rehearsal on a pull request | [Infrastructure run on PR #86](https://github.com/Carlosmarroquin20/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices/actions/runs/48237036493) |
+| Apply on merge, remote state and locking, kind platform | [Infrastructure run on `main`](https://github.com/Carlosmarroquin20/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices/actions/runs/48470012795) |
+| Drift on both stacks | [Drift run on `main`](https://github.com/Carlosmarroquin20/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices/actions/runs/48470024020); later runs under [Drift](https://github.com/Carlosmarroquin20/Automated-Cloud-Architecture-for-MongoDB-Backed-Microservices/actions/workflows/drift.yml) |
+
+### What was proven where
+
+| Claim | Proven against | Not proven |
+|-------|----------------|------------|
+| Remote state with native S3 locking | Moto: a second Terraform process is refused while the first holds the lock | AWS's own conditional-write implementation |
+| State bucket protections | Moto: versioning, encryption, and public-access block read back with the AWS CLI | The TLS-only bucket policy: Moto treats any conditional Deny as a total deny, so the policy is omitted there and checked by the offline tests only |
+| Who may plan and who may apply | Real GitHub tokens checked against both trust policies on every run: pull requests and `main` reach the plan role only, the `production` environment (deployments from `main` only, enforced by GitHub) reaches the apply role | Token validation by AWS STS: Moto accepts any token, so the scripts evaluate the trust conditions themselves and refuse any operator other than `StringEquals` |
+| Least-privilege CI roles | Moto with IAM enforced: every action the roles lack is refused, and removing one action the apply needs fails the run | Resource scoping and conditions: Moto checks resources only where it has an ARN and evaluates no condition, so the emulator widens non-S3 resources to `*` |
+| Apply of the application stack | Moto: 12 resources created, re-planned clean, read back, and destroyed by the apply role | The instance booting: cloud-init and the Compose deployment on EC2 never run |
+| Drift detection on AWS | Moto: changes injected by an operator identity are reported exactly by the plan role and reverted by the apply role | Drift that nobody injected; on an emulator that starts empty there is none |
+| Kubernetes platform | Real Kubernetes (kind, v1.37): Pod Security Admission, admission policies, Helm, metrics-server, HPA, server-side apply, rollouts, smoke test, drift | Several nodes, cloud load balancers and storage, an ingress controller: one node, local-path storage, the smoke test goes through a port-forward |
+
+### Moving to a real AWS account
+
+The Terraform code is the same; what changes is around it:
+
+1. An administrator applies the bootstrap stack once, with `aws_emulator`
+   unset. That brings back the TLS-only bucket policy, the account lookup, and
+   credential validation. CI cannot do this step, because the roles it would
+   use do not exist yet.
+2. `backends/aws.s3.tfbackend` replaces the emulator's backend file; the
+   bootstrap's `backend_config` output prints it.
+3. The jobs stop setting the emulator endpoint and CA bundle. The credential
+   exchange is already the AWS API call (`sts assume-role-with-web-identity`
+   with the job's OIDC token), so it stays.
+4. The apply job applies `main` on top of the persistent state, without the
+   base-commit rehearsal and without the final destroy.
+5. The drift job keeps the plan and the report and drops the injection and the
+   reconciliation: exit code 2 from the plan role is the alert.
+6. Expect the first real runs to find what the emulator could not: a resource
+   ARN or condition in the role policies that AWS evaluates and Moto did not.
 
 ## Observability
 
