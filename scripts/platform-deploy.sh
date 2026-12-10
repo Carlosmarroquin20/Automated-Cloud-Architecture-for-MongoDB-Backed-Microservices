@@ -10,7 +10,10 @@
 #   4. Both roots must re-plan with no changes, metrics-server must serve node
 #      metrics, the backend's autoscaler must read CPU utilization, and the
 #      end-to-end smoke test must pass through the frontend.
-#   5. Both roots are destroyed, platform first, and the node must be gone.
+#   5. Drift (ADR-0039): a scale the autoscaler owns must not read as drift,
+#      while a ConfigMap edited with kubectl must be planned as an update of
+#      exactly that object, and applying the plan must restore it.
+#   6. Both roots are destroyed, platform first, and the node must be gone.
 #
 # Usage: scripts/platform-deploy.sh
 #
@@ -141,6 +144,56 @@ await "the port-forward to the frontend did not open" 30 \
 scripts/smoke-test.sh http://127.0.0.1:18080
 kill "${FORWARD_PID}" 2>/dev/null || true
 FORWARD_PID=""
+
+# Prints the platform plan's detailed exit code: 0 clean, 2 changes.
+platform_plan_code() {
+  local log=$1 code
+  shift
+  set +e
+  platform plan -detailed-exitcode -input=false -no-color "${PLATFORM_VARS[@]}" "$@" >"${log}" 2>&1
+  code=$?
+  set -e
+  [ "${code}" -ne 1 ] || { cat "${log}" >&2; fail "the platform root does not plan"; }
+  echo "${code}"
+}
+
+echo "== Drift (ADR-0039)"
+# The autoscaler owns the backend's replica count, so a scale it decides must
+# not read as drift. It scales back to its minimum within seconds, so the
+# check counts only when the Deployment still has the scaled value after the
+# plan, which proves the plan read it.
+backend="Deployment/${NAMESPACE}/backend"
+scaled=""
+for _ in 1 2 3; do
+  kc -n "${NAMESPACE}" scale deployment/backend --replicas=4 >/dev/null
+  code="$(platform_plan_code "${DIR}/scale-plan.log" -target="kubernetes_manifest.workload[\"${backend}\"]")"
+  if [ "$(kc -n "${NAMESPACE}" get deployment/backend -o jsonpath='{.spec.replicas}')" = 4 ]; then
+    scaled=yes
+    break
+  fi
+done
+[ -n "${scaled}" ] || fail "the autoscaler reverted every scale before the plan could read it"
+[ "${code}" -eq 0 ] || { cat "${DIR}/scale-plan.log" >&2; fail "an autoscaler's scale reads as drift"; }
+echo "  ok  backend scaled to 4 outside Terraform: no drift (the autoscaler owns replicas)"
+
+# A configuration change made with kubectl is drift: the plan must name exactly
+# that object, and applying it must restore the declared value.
+config="ConfigMap/${NAMESPACE}/backend-config"
+kc -n "${NAMESPACE}" patch configmap backend-config --type merge -p '{"data":{"LOG_LEVEL":"DEBUG"}}' >/dev/null
+code="$(platform_plan_code "${DIR}/drift-plan.log" -out="${DIR}/drift.tfplan")"
+[ "${code}" -eq 2 ] || { cat "${DIR}/drift-plan.log" >&2; fail "a ConfigMap edited with kubectl was not detected"; }
+changes="$(platform show -json "${DIR}/drift.tfplan" \
+  | jq -c '[.resource_changes[] | select(.change.actions != ["no-op"]) | {(.address): .change.actions}] | add')"
+expect_changes="$(jq -cn --arg address "kubernetes_manifest.object[\"${config}\"]" '{($address): ["update"]}')"
+[ "${changes}" = "${expect_changes}" ] || fail "drift plan: expected ${expect_changes}, got ${changes}"
+echo "  ok  LOG_LEVEL edited with kubectl: plan updates ${config} and nothing else"
+logged "${DIR}/drift-apply.log" platform apply -input=false -no-color "${DIR}/drift.tfplan" \
+  || fail "the drift plan does not apply"
+level="$(kc -n "${NAMESPACE}" get configmap backend-config -o jsonpath='{.data.LOG_LEVEL}')"
+[ "${level}" = INFO ] || fail "LOG_LEVEL is ${level} after reconciliation"
+[ "$(platform_plan_code "${DIR}/after-plan.log")" -eq 0 ] \
+  || { cat "${DIR}/after-plan.log" >&2; fail "the platform does not plan cleanly after reconciliation"; }
+echo "  ok  reconciled: LOG_LEVEL back to INFO, platform plans clean"
 
 if [ "${KEEP_PLATFORM:-0}" = 1 ]; then
   echo "Platform left running: kubectl --kubeconfig ${KUBECONFIG_FILE} -n ${NAMESPACE} get pods"

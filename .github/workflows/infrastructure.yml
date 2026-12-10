@@ -19,6 +19,7 @@ on:
       - scripts/terraform-plan.sh
       - scripts/terraform-plan-summary.sh
       - scripts/terraform-apply.sh
+      - scripts/lib/**
       - scripts/github-oidc-token.sh
       - scripts/platform-deploy.sh
       - scripts/smoke-test.sh
@@ -33,6 +34,7 @@ on:
       - scripts/terraform-plan.sh
       - scripts/terraform-plan-summary.sh
       - scripts/terraform-apply.sh
+      - scripts/lib/**
       - scripts/github-oidc-token.sh
       - scripts/platform-deploy.sh
       - scripts/smoke-test.sh
