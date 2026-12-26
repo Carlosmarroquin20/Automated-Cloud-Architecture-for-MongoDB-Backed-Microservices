@@ -5,7 +5,7 @@
 # Produces the optimized, hashed static assets. Dependencies are installed from
 # the lockfile for a reproducible build.
 # ------------------------------------------------------------------------------
-FROM node:22-alpine@sha256:fe4f6d74e20370acb04ad889077d14d0f64a9c8ea6a42bc60cddf1e844699914 AS builder
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS builder
 
 WORKDIR /app
 COPY package.json package-lock.json ./
